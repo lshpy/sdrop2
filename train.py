@@ -15,9 +15,9 @@ from modules.guards import Guards
 
 def _inject_dropout_p(model, p_global: float, depth_weight_pow: float):
     """
-    모델 전역으로 드롭아웃 p 주입.
-    - 모델이 set_p를 제공하면 (권장) 그 경로 사용
-    - 없으면 모듈 순회하며 set_p / p 속성으로 주입
+    Inject dropout p globally into the model.
+    - If the model provides set_p (recommended), use that
+    - Otherwise walk the modules and inject via set_p / the p attribute
     """
     if hasattr(model, "set_p"):
         model.set_p(p_global, depth_weight_pow=depth_weight_pow)
@@ -50,15 +50,15 @@ def train(model, loaders, args, device):
     )
     scaler = GradScaler("cuda", enabled=args.amp)
 
-    # ---- p 스케줄/가드 초기화 ----
+    # ---- Initialise p schedule / guards ----
     spans = parse_p_schedule(args.p_schedule)  # [(start,end,p)] 1-based inclusive
 
-    # ✅ 옵션 A: Guards 트리거 완전 무력화 (p 스케일링/개입 없음)
+    # ✅ Option A: fully disable Guards triggers (no p scaling / intervention)
     guards = Guards(
-        valloss_window=0,     # 창 길이 0 → val 기반 트리거 없음
-        valloss_drop=1e9,     # 비현실적으로 크게 → 트리거 불가
-        grad_threshold=1e9,   # 비현실적으로 크게 → 트리거 불가
-        grad_scale=1.0,       # 혹시 몰라서 스케일 자체도 1.0
+        valloss_window=0,     # window 0 → no val-based trigger
+        valloss_drop=1e9,     # unrealistically large → never triggers
+        grad_threshold=1e9,   # unrealistically large → never triggers
+        grad_scale=1.0,       # scale itself also 1.0, just in case
     )
 
     os.makedirs(args.save_dir, exist_ok=True)
@@ -69,30 +69,30 @@ def train(model, loaders, args, device):
     )
 
     best = 0.0
-    p_override = None  # guards가 제안한 p (같은 구간 내에서만 유효)
+    p_override = None  # p proposed by guards (valid only within the same segment)
     prev_seg_id = None
 
     # =====================
     #        TRAIN
     # =====================
-    for epoch in range(1, args.epochs + 1):  # ✅ 1-based 루프
-        # --- 현재 구간 식별 및 경계 전환 처리 ---
+    for epoch in range(1, args.epochs + 1):  # ✅ 1-based loop
+        # --- Identify current segment and handle boundary transitions ---
         cur_seg_id = seg_id_at_epoch(spans, epoch)
         if prev_seg_id is None or cur_seg_id != prev_seg_id:
-            # 구간이 바뀌면 override 초기화 → 스케줄 p가 우선 적용되게 함
+            # Reset override when the segment changes so the scheduled p takes priority
             p_override = None
         prev_seg_id = cur_seg_id
 
-        # --- 스케줄 p 계산 ---
+        # --- Compute scheduled p ---
         p_sched = p_at_epoch(spans, epoch)
 
-        # --- p 결정 (옵션 A: guard가 비활성이라 override가 있어도 값은 동일) ---
+        # --- Decide p (option A: guards inactive, so override yields the same value) ---
         p = p_sched if p_override is None else p_override
 
-        # 모델에 p 주입 (에폭 시작 시점)
+        # Inject p into the model (at epoch start)
         _inject_dropout_p(model, p, depth_weight_pow=args.layer_p_pow)
 
-        # 전환 경계에서 디버그 출력(필요시 증감)
+        # Debug output at transition boundaries (adjust as needed)
         if epoch in (30, 31, 80, 81, 160, 161):
             print(
                 f"[DEBUG] epoch={epoch} seg={cur_seg_id} "
@@ -101,7 +101,7 @@ def train(model, loaders, args, device):
                 f"-> p={p:.3f}"
             )
 
-        # ===== 실제 학습 =====
+        # ===== Actual training =====
         model.train()
         tot, correct = 0, 0
         loss_sum = 0.0
@@ -119,12 +119,12 @@ def train(model, loaders, args, device):
 
             scaler.scale(loss).backward()
 
-            # suppressor 계열: backward 훅 이후 점수/EMA 업데이트
+            # Suppressor family: update scores/EMA after the backward hook
             if hasattr(model, "post_backward"):
                 model.post_backward()
 
-            # grad norm (옵션)
-            # 안전 계산: grad가 None인 파라미터 제외
+            # grad norm (optional)
+            # Safe computation: skip parameters whose grad is None
             total_norm_terms = []
             for p_ in model.parameters():
                 if p_.grad is not None:
@@ -166,22 +166,22 @@ def train(model, loaders, args, device):
             val_loss = v_loss_sum / v_tot
             val_acc = v_correct / v_tot
 
-        # ===== Guards (옵션 A: 트리거 비활성 → p 변화 없음) =====
-        # 구조상 호출은 유지하되, 설정상 아무 변화가 없으므로 p_override==p 유지
+        # ===== Guards (option A: triggers disabled → p unchanged) =====
+        # The call is kept structurally, but with these settings nothing changes, so p_override==p
         if val_loader is not None:
             p_next = guards.on_val(val_loss, p)
         else:
             p_next = p
         p_next = guards.on_grad(avg_grad_norm, p_next)
 
-        # 다음 epoch에 적용 (같은 구간이면 유지, 새 구간이면 루프 시작에서 리셋됨)
+        # Applied next epoch (kept within the same segment, reset at loop start for a new segment)
         p_override = p_next
 
-        # 스케줄러 step (epoch 단위)
+        # Scheduler step (per epoch)
         if scheduler is not None:
             scheduler.step()
 
-        # 로깅/체크포인트
+        # Logging / checkpoints
         logger.writerow(
             epoch=epoch,
             lr=optimizer.param_groups[0]["lr"],

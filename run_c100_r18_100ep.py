@@ -2,11 +2,11 @@
 # -*- coding: utf-8 -*-
 """
 CIFAR-100 | ResNet-18 | 100 epochs
-- GPU1: Random (p=0.2 고정) [즉시 실행]
-- GPU0: Suppressor / Guided Dropout (DR 스케줄) [즉시 실행]
-- Baseline: 둘 중 하나가 끝나면 여유 GPU에서 자동 시작
-로그: ./logs/*.log, 요약 CSV: ./logs/summary_c100_r18_100ep.csv
-사용법: python run_c100_r18_100ep.py
+- GPU1: Random (fixed p=0.2) [starts immediately]
+- GPU0: Suppressor / Guided Dropout (DR schedule) [starts immediately]
+- Baseline: starts automatically on the free GPU once either finishes
+Logs: ./logs/*.log, summary CSV: ./logs/summary_c100_r18_100ep.csv
+Usage: python run_c100_r18_100ep.py
 """
 
 import os
@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import List, Optional
 
 # =========================
-# 공통 하이퍼파라미터
+# Common hyperparameters
 # =========================
 DATASET = "cifar100"
 ARCH = "resnet18"
@@ -30,7 +30,7 @@ LR = 0.1
 WD = 5e-4
 SCHED = "cosine"
 
-# 디렉토리
+# Directories
 LOG_DIR = Path("logs")
 LOG_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -38,33 +38,33 @@ BASELINE_DIR = "runs/c100_r18_baseline_100"
 RANDOM_DIR   = "runs/c100_r18_random_fixed_100"
 SUPPR_DIR    = "runs/c100_r18_suppressor_dr_100"
 
-# p-스케줄
+# p-schedule
 RANDOM_PSCHED = "1-100@0.2"
 SUPPR_PSCHED  = "1-40@0.0,41-70@0.20,71-90@0.15,91-100@0.10"
 
-# 메모리 단편화 완화 (선택)
+# Reduce memory fragmentation (optional)
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "max_split_size_mb:256,expandable_segments:True")
 
 # =========================
-# 유틸
+# Utilities
 # =========================
 def now() -> str:
     return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 def run_job(gpu: int, name: str, cmd: List[str]) -> subprocess.Popen:
     """
-    - stdout/stderr를 logs/<name>.log 로 리다이렉트
-    - CUDA_VISIBLE_DEVICES 설정
-    - 백그라운드로 실행하여 Popen 객체 반환
+    - Redirect stdout/stderr to logs/<name>.log
+    - Set CUDA_VISIBLE_DEVICES
+    - Run in the background and return the Popen object
     """
     log_path = LOG_DIR / f"{name}.log"
     print(f"[{now()}] LAUNCH {name} on GPU{gpu} -> {log_path}")
     env = os.environ.copy()
     env["CUDA_VISIBLE_DEVICES"] = str(gpu)
     log_f = open(log_path, "w", buffering=1)  # line-buffered
-    # 주의: log_f는 프로세스 종료 시 파서가 읽도록 그대로 열어둠
+    # Note: log_f is left open so the parser can read it when the process exits
     proc = subprocess.Popen(cmd, stdout=log_f, stderr=subprocess.STDOUT, env=env)
-    proc._log_file = log_f  # 추후 닫기 위해 보관
+    proc._log_file = log_f  # kept so it can be closed later
     proc._name = name
     proc._log_path = str(log_path)
     return proc
@@ -148,7 +148,7 @@ def append_summary_row(summary_csv: Path, job: str, method: str, save_dir: str, 
 
 def main():
     # ---------------------------
-    # 1) 두 잡 병렬 실행
+    # 1) Run both jobs in parallel
     # ---------------------------
     random_cmd = [
         "python3", "-u", "main.py",
@@ -181,17 +181,17 @@ def main():
     print(f"  tail -f {LOG_DIR/'suppressor_dr_100.log'}")
 
     # ---------------------------
-    # 2) 둘 중 하나 끝나면 Baseline 시작
+    # 2) Start Baseline once either finishes
     # ---------------------------
     while is_alive(p_random) and is_alive(p_suppr):
         time.sleep(5)
 
-    # 여유 GPU 선택
+    # Pick the free GPU
     base_gpu = 0
     if not is_alive(p_random):
-        base_gpu = 1  # random 끝 → GPU1 비었음
+        base_gpu = 1  # random done → GPU1 free
     elif not is_alive(p_suppr):
-        base_gpu = 0  # suppressor 끝 → GPU0 비었음
+        base_gpu = 0  # suppressor done → GPU0 free
 
     baseline_cmd = [
         "python3", "-u", "main.py",
@@ -205,7 +205,7 @@ def main():
     print(f"  tail -f {LOG_DIR/'baseline_100.log'}")
 
     # ---------------------------
-    # 3) 모든 잡 대기
+    # 3) Wait for all jobs
     # ---------------------------
     try:
         wait_all([p_random, p_suppr, p_base])
@@ -213,7 +213,7 @@ def main():
         close_logs([p_random, p_suppr, p_base])
 
     # ---------------------------
-    # 4) 결과 요약 CSV
+    # 4) Summary CSV
     # ---------------------------
     summary_csv = LOG_DIR / "summary_c100_r18_100ep.csv"
     append_summary_row(summary_csv, "random_fixed_100",  "random",     RANDOM_DIR, str(LOG_DIR / "random_fixed_100.log"))
@@ -228,7 +228,7 @@ def main():
 
 def on_sigint(sig, frame):
     print(f"\n[{now()}] Caught signal {sig}. Exiting gracefully...")
-    # 메인 루프에서 프로세스를 다 닫으므로 여기서는 메시지만
+    # The main loop closes all processes, so only print a message here
     raise SystemExit(1)
 
 if __name__ == "__main__":

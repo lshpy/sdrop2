@@ -1,4 +1,4 @@
-# run_all.py (멀티 GPU 병렬 스케줄링 버전)
+# run_all.py (multi-GPU parallel scheduling version)
 import os
 import subprocess
 from itertools import product
@@ -6,19 +6,19 @@ from datetime import datetime
 import time
 
 # =========================
-# 공통 설정
+# Common settings
 # =========================
-PYTHON = "python"          # venv 활성화되어 있으면 그 python 사용
+PYTHON = "python"          # uses the venv python if a venv is active
 MAIN   = "main.py"
 
-# 사용할 GPU 리스트
+# GPUs to use
 GPUS = ["0"]
 
-# 동시에 돌릴 최대 프로세스 수 (보통 GPU 수와 동일)
+# Max concurrent processes (usually equal to the number of GPUs)
 MAX_PARALLEL = len(GPUS)
 
 # =========================
-# 실험 그리드
+# Experiment grid
 # =========================
 DATASETS = ["cifar100"]
 ARCHES   = ["wideresnet28x10"]
@@ -32,38 +32,38 @@ LR_SCHED = "cosine"
 SEED     = 0
 WORKERS  = 8
 VAL_RATIO = 0.1
-LIGHT_AUG = False  # Tiny가 아니라면 의미 없음
+LIGHT_AUG = False  # only relevant for Tiny ImageNet
 
 # =========================
-# p 스케줄 헬퍼
+# p-schedule helpers
 # =========================
 def sched_fixed(p: float, epochs: int) -> str:
-    """전체 에폭 동안 p 고정"""
+    """Keep p fixed for all epochs"""
     return f"1-{epochs}@{p:.2f}"
 
 def sched_stage(stages) -> str:
     """
     stages: list of (start, end, p)
-    예) [(1,40,0.0),(41,120,0.2),(121,160,0.15),(161,200,0.10)]
+    e.g. [(1,40,0.0),(41,120,0.2),(121,160,0.15),(161,200,0.10)]
     """
     return ",".join([f"{s}-{e}@{p:.2f}" for (s, e, p) in stages])
 
 # =========================
-# 스케줄 프리셋 (Guided Dropout 논문 스케줄 적용)
+# Schedule presets (following the Guided Dropout paper schedules)
 # =========================
 P_SCHEDULES = {
     "baseline":         sched_fixed(0.0, EPOCHS),
-    "random":           sched_fixed(0.20, EPOCHS),  # 참조용
+    "random":           sched_fixed(0.20, EPOCHS),  # for reference
 
-    # Guided Dropout (DR 스타일): 40ep burn-in 후 0.20 → 0.15 → 0.10
+    # Guided Dropout (DR style): 40-epoch burn-in, then 0.20 → 0.15 → 0.10
     "suppressor": sched_stage([
-        (1, 40, 0.00),    # burn-in: strength 학습
+        (1, 40, 0.00),    # burn-in: learn strength
         (41, 100, 0.20),  # +60 ep
         (101, 150, 0.15), # +50 ep
         (151, 200, 0.10)  # +50 ep
     ]),
 
-    # Guided Dropout (Top-k 스타일): on/off 교대
+    # Guided Dropout (top-k style): alternating on/off
     "suppressor_topk": sched_stage([
         (1, 40, 0.00),    # burn-in
         (41, 50, 0.20),   # 10 ep on
@@ -76,22 +76,22 @@ P_SCHEDULES = {
 }
 
 # =========================
-# suppressor 계열 하이퍼 (안정화 + 과도드롭 방지)
+# Suppressor-family hyperparameters (stabilisation + prevent over-dropping)
 # =========================
 SUPPRESSOR_ARGS = dict(
     k0=1.0,
     alpha=1e-4,
     beta=0.75,
     win=5,
-    ema_alpha=0.99,   # ↑ 점수 EMA 완충
-    gumbel_T=0.7,     # topk는 아래에서 1e-6으로 덮어씀
-    mix_random=0.1,   # topk는 아래에서 0.0으로 덮어씀
+    ema_alpha=0.99,   # ↑ stronger EMA smoothing of scores
+    gumbel_T=0.7,     # overridden to 1e-6 for topk below
+    mix_random=0.1,   # overridden to 0.0 for topk below
     layer_p_pow=0.7,
-    min_keep=0.90,    # ← 레이어당 최소 90% 채널 유지(실제 드롭 ≤ 10%)
+    min_keep=0.90,    # ← keep at least 90% of channels per layer (actual drop ≤ 10%)
 )
 
 # =========================
-# 유틸
+# Utilities
 # =========================
 def make_save_dir(dataset, arch, method):
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -116,7 +116,7 @@ def build_cmd(dataset, arch, method):
         "--p_schedule", P_SCHEDULES[method],
     ]
 
-    # --- 데이터셋별 옵션 ---
+    # --- Dataset-specific options ---
     if dataset in ("cifar10", "cifar100"):
         base += ["--val_ratio", str(VAL_RATIO)]
     elif dataset == "svhn":
@@ -127,7 +127,7 @@ def build_cmd(dataset, arch, method):
         if LIGHT_AUG:
             base += ["--light_aug"]
 
-    # --- suppressor / suppressor_topk 공통 하이퍼 ---
+    # --- Shared suppressor / suppressor_topk hyperparameters ---
     if method in ("suppressor", "suppressor_topk"):
         base += [
             "--k0", str(SUPPRESSOR_ARGS["k0"]),
@@ -141,7 +141,7 @@ def build_cmd(dataset, arch, method):
             "--min_keep", str(SUPPRESSOR_ARGS["min_keep"]),
         ]
 
-    # --- suppressor_topk 전용 덮어쓰기 ---
+    # --- suppressor_topk-specific overrides ---
     if method == "suppressor_topk":
         base += ["--gumbel_T", "1e-6", "--mix_random", "0.0"]
 
@@ -166,7 +166,7 @@ def main():
     gpu_idx = 0
 
     while jobs or active:
-        # 시작 가능한 만큼 실행
+        # Launch as many as slots allow
         while jobs and len(active) < MAX_PARALLEL:
             gpu_id = GPUS[gpu_idx % len(GPUS)]
             gpu_idx += 1
@@ -174,7 +174,7 @@ def main():
             p = run_cmd_on_gpu(cmd, gpu_id)
             active.append((p, gpu_id))
 
-        # 진행 중 프로세스 확인
+        # Check running processes
         still_active = []
         for p, gid in active:
             ret = p.poll()

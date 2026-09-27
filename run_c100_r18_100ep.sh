@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # =====================================================================
 # CIFAR-100 | ResNet-18 | 100 epochs
-# - GPU1: Random (p=0.2 고정) [즉시 실행]
-# - GPU0: Suppressor / Guided Dropout (DR 스케줄) [즉시 실행]
-# - Baseline: 둘 중 하나 끝나면 여유 GPU에 자동 시작
-# 로그: ./logs/*.log, 요약 CSV: ./logs/summary_c100_r18_100ep.csv
+# - GPU1: Random (fixed p=0.2) [starts immediately]
+# - GPU0: Suppressor / Guided Dropout (DR schedule) [starts immediately]
+# - Baseline: starts automatically on the free GPU once either finishes
+# Logs: ./logs/*.log, summary CSV: ./logs/summary_c100_r18_100ep.csv
 # =====================================================================
 
 set -euo pipefail
 
 # ---------------------------
-# 공통 하이퍼파라미터
+# Common hyperparameters
 # ---------------------------
 DATASET=cifar100
 ARCH=resnet18
@@ -20,34 +20,34 @@ LR=0.1
 WD=5e-4
 SCHED=cosine
 
-# 디렉토리
+# Directories
 mkdir -p logs
 
 # ---------------------------
-# (권장) 메모리 단편화 방지
+# (recommended) avoid memory fragmentation
 # ---------------------------
 export PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:256,expandable_segments:True
 
 # ---------------------------
-# 잡 정의
+# Job definitions
 # ---------------------------
 BASELINE_DIR="runs/c100_r18_baseline_100"
 RANDOM_DIR="runs/c100_r18_random_fixed_100"
 SUPPR_DIR="runs/c100_r18_suppressor_dr_100"
 
-# Random: 100 epoch 동안 p=0.2 고정
+# Random: p fixed at 0.2 for 100 epochs
 RANDOM_PSCHED="1-100@0.2"
 
-# Suppressor/Guided(DR): 100ep 확장
+# Suppressor/Guided (DR): extended to 100 epochs
 # 1–40: p=0.0 | 41–70: p=0.20 | 71–90: p=0.15 | 91–100: p=0.10
 SUPPR_PSCHED="1-40@0.0,41-70@0.20,71-90@0.15,91-100@0.10"
 
 # ---------------------------
-# 유틸
+# Utilities
 # ---------------------------
 is_alive() { kill -0 "$1" 2>/dev/null; }
 
-# 실행 함수(표준출력: PID만, 메시지는 표준에러로)
+# Launch function (stdout: PID only, messages go to stderr)
 run_job() {
   local gpu="$1"; shift
   local name="$1"; shift
@@ -55,10 +55,10 @@ run_job() {
 
   echo "[$(date '+%F %T')] LAUNCH ${name} on GPU${gpu} -> ${log}" >&2
   CUDA_VISIBLE_DEVICES="${gpu}" "$@" > "${log}" 2>&1 &
-  echo $!  # stdout으로 PID만
+  echo $!  # PID only on stdout
 }
 
-# 결과 파서
+# Result parser
 parse_and_append_summary() {
   local name="$1"
   local savedir="$2"
@@ -101,7 +101,7 @@ parse_and_append_summary() {
 }
 
 # ---------------------------
-# 1) 두 잡 병렬 실행
+# 1) Run both jobs in parallel
 # ---------------------------
 PID_RANDOM=$(run_job 1 "random_fixed_100" \
   python3 -u main.py \
@@ -126,19 +126,19 @@ echo "  tail -f logs/random_fixed_100.log" >&2
 echo "  tail -f logs/suppressor_dr_100.log" >&2
 
 # ---------------------------
-# 2) 둘 중 하나 끝날 때까지 폴링 후 Baseline 시작
-# (wait -n 없는 환경 호환)
+# 2) Poll until either finishes, then start Baseline
+# (compatible with shells without wait -n)
 # ---------------------------
 while is_alive "${PID_RANDOM}" && is_alive "${PID_SUPPR}"; do
   sleep 5
 done
 
-# 여유 GPU 선택
+# Pick the free GPU
 BASE_GPU=0
 if ! is_alive "${PID_RANDOM}"; then
-  BASE_GPU=1  # random이 끝났으면 GPU1이 비었음
+  BASE_GPU=1  # GPU1 is free if random finished
 elif ! is_alive "${PID_SUPPR}"; then
-  BASE_GPU=0  # suppressor가 끝났으면 GPU0이 비었음
+  BASE_GPU=0  # GPU0 is free if suppressor finished
 fi
 
 PID_BASELINE=$(run_job "${BASE_GPU}" "baseline_100" \
@@ -151,14 +151,14 @@ echo "[INFO] Baseline launched on GPU${BASE_GPU}. PID -> ${PID_BASELINE}" >&2
 echo "  tail -f logs/baseline_100.log" >&2
 
 # ---------------------------
-# 3) 모든 잡 종료 대기 (정상/비정상 상관없이 계속)
+# 3) Wait for all jobs (continue regardless of success/failure)
 # ---------------------------
 wait "${PID_RANDOM}" 2>/dev/null || true
 wait "${PID_SUPPR}" 2>/dev/null || true
 wait "${PID_BASELINE}" 2>/dev/null || true
 
 # ---------------------------
-# 4) 결과 요약 CSV 생성
+# 4) Build the summary CSV
 # ---------------------------
 parse_and_append_summary "random_fixed_100"   "${RANDOM_DIR}"
 parse_and_append_summary "suppressor_dr_100"  "${SUPPR_DIR}"

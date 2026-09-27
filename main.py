@@ -6,7 +6,7 @@ import torch
 from utils.seed import set_seed
 from train import train
 
-# ✅ 단일 로더 스위치로 사용 (네가 만든 helpers에 맞춰서 import)
+# ✅ Used as a single loader switch (import matches your helpers)
 from modules.data_loaders import (
     get_cifar_loaders,           # (dataset, data_dir, batch, workers, val_ratio, seed)
     get_svhn_loaders,            # (data_dir, batch_size, workers, val_ratio, seed, use_extra_svhn, augment)
@@ -17,7 +17,7 @@ def parse_args():
     ap = argparse.ArgumentParser()
 
     # -----------------------------
-    # 데이터 / 일반 하이퍼
+    # Data / general hyperparameters
     # -----------------------------
     ap.add_argument('--dataset', type=str, default='cifar10',
                     choices=['cifar10', 'cifar100', 'svhn', 'tinyimagenet'])
@@ -29,18 +29,18 @@ def parse_args():
     ap.add_argument('--wd', type=float, default=5e-4)
     ap.add_argument('--workers', type=int, default=4)
     ap.add_argument('--val_ratio', type=float, default=0.1,
-                    help='SVHN/CIFAR에서만 사용. Tiny ImageNet은 자체 val 사용')
+                    help='Used for SVHN/CIFAR only. Tiny ImageNet uses its own val split')
     ap.add_argument('--seed', type=int, default=0)
     ap.add_argument('--amp', action='store_true')
 
     # -----------------------------
-    # 방법 선택
+    # Method selection
     # -----------------------------
     ap.add_argument('--method', type=str, default='baseline',
                     choices=['baseline', 'random', 'suppressor', 'suppressor_topk'])
 
     # -----------------------------
-    # 스케줄/공통 옵션
+    # Schedule / common options
     # -----------------------------
     ap.add_argument('--p_schedule', type=str,
                     default='1-10@0.0,11-30@0.05,31-80@0.10,81-100@0.05,101-120@0.0')
@@ -48,7 +48,7 @@ def parse_args():
     ap.add_argument('--min_keep', type=float, default=0.6)
 
     # -----------------------------
-    # suppressor 전용 하이퍼
+    # Suppressor-specific hyperparameters
     # -----------------------------
     ap.add_argument('--k0', type=float, default=1.0)
     ap.add_argument('--alpha', type=float, default=1e-4)
@@ -56,12 +56,12 @@ def parse_args():
     ap.add_argument('--win', type=int, default=5)
     ap.add_argument('--ema_alpha', type=float, default=0.9)
     ap.add_argument('--gumbel_T', type=float, default=0.7,
-                    help='Gumbel temperature (작을수록 결정론에 가까움)')
+                    help='Gumbel temperature (smaller is closer to deterministic)')
     ap.add_argument('--mix_random', type=float, default=0.2,
-                    help='결정론 억제에 소량의 랜덤 억제를 혼합')
+                    help='Mix a small amount of random suppression into deterministic suppression')
 
     # -----------------------------
-    # 모델/스케줄러
+    # Model / scheduler
     # -----------------------------
     ap.add_argument('--arch', type=str, default='resnet18',
                     choices=['resnet18', 'wideresnet28x10'])
@@ -69,14 +69,14 @@ def parse_args():
                     choices=['cosine', 'none'])
 
     # -----------------------------
-    # 데이터셋별 추가 옵션
+    # Dataset-specific options
     # -----------------------------
     ap.add_argument('--use_extra_svhn', action='store_true')
     ap.add_argument('--light_aug', action='store_true')
     ap.add_argument('--tiny_size', type=int, default=64)
 
     # -----------------------------
-    # 🔒 p 고정 락(LOCK) 플래그 (run_all.py에서 넘겨줌)
+    # 🔒 Fixed-p LOCK flags (passed from run_all.py)
     # -----------------------------
     ap.add_argument('--force_fixed_random_p', action='store_true')
     ap.add_argument('--fixed_random_p', type=float, default=0.2)
@@ -144,29 +144,29 @@ def route_loaders(args):
 def main():
     args = parse_args()
 
-    # suppressor_topk 의도된 기본값 강제
+    # Force the intended defaults for suppressor_topk
     if args.method == 'suppressor_topk':
         args.gumbel_T = 1e-6
         args.mix_random = 0.0
 
-    # 재현성 & 출력 폴더
+    # Reproducibility & output folder
     set_seed(args.seed)
     os.makedirs(args.save_dir, exist_ok=True)
 
-    # 디바이스
+    # Device
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     if device == 'cuda':
         torch.backends.cudnn.benchmark = False
         torch.backends.cudnn.deterministic = True
 
-    # 데이터
+    # Data
     loaders = route_loaders(args)
     _, _, _, num_classes = loaders
 
-    # 모델
+    # Model
     model = build_model(args, num_classes).to(device)
 
-    # 로그
+    # Logging
     print(f"[CONFIG] dataset={args.dataset} | arch={args.arch} | method={args.method}")
     print(f"[CONFIG] epochs={args.epochs} | batch_size={args.batch_size} | lr={args.lr} | wd={args.wd}")
     print(f"[CONFIG] p_schedule='{args.p_schedule}' | layer_p_pow={args.layer_p_pow} | min_keep={args.min_keep}")
@@ -179,7 +179,7 @@ def main():
     if args.method == 'suppressor_topk' and args.force_fixed_topk_p:
         print(f"[CONFIG] 🔒 suppressor_topk p fixed at {args.fixed_topk_p}")
 
-    # 학습
+    # Training
     train(model, loaders, args, device)
 
 
